@@ -226,6 +226,16 @@ fn outlines(d: &[u8], k: usize, end: usize) -> Option<Block> {
     if !fits {
         return None;
     }
+    // Each control point is 24 bytes (x, y, z) in the data that follows.
+    // A file claiming more points than its bytes hold is refused before
+    // any memory is reserved for them (a size is a u32 from the file).
+    let claimed = sizes
+        .iter()
+        .try_fold(0_usize, |sum, &size| sum.checked_add(size))
+        .and_then(|sum| sum.checked_mul(24))?;
+    if claimed > end.saturating_sub(o) {
+        return None;
+    }
     // The contours' pieces as control points, and how many pieces each
     // curve gives.
     let mut contours: Vec<Contour> = Vec::with_capacity(n);
@@ -704,5 +714,28 @@ mod tests {
         back.swap(1, 2);
         assert_eq!(straight(&back), None);
         assert_eq!(straight(&[[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]), None);
+    }
+
+    /// A file whose curve claims 4 billion control points (an odd count,
+    /// so it passes the kind's check) is not a text: it is refused before
+    /// memory is reserved for those points.
+    #[test]
+    fn a_curve_claiming_billions_of_points_is_refused() {
+        let pts = vec![[0.0, 0.0], [0.001, 0.001], [0.002, 0.0]];
+        let mut d = record(
+            "L",
+            Some(("Arial", 0.01)),
+            &[vec![vec![(2, pts)]]],
+            &[[0.01, 0.02]],
+        );
+        // The sizes: one contour count (1), its one curve's kind (2), its
+        // point count (3). Set the count to 0xFFFF_FFFF.
+        let pattern = [1u8, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0];
+        let at = d
+            .windows(pattern.len())
+            .position(|w| w == pattern)
+            .expect("the record's sizes");
+        d[at + 12..at + 16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(texts(&d, 0, d.len()).is_empty());
     }
 }
